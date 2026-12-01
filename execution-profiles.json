@@ -5,6 +5,12 @@
                           "AXTRACK"
                       ],
     "profiles":  {
+    "AXTRACK/personal-intelligence": {
+      "chatgpt-harness": {
+        "runner": "tools/Invoke-PublicBuildTests.ps1",
+        "nodeVersion": "24.19.0"
+      }
+    },
     "AXTRACK/marketplace": {
       "chatgpt-harness": {
         "runner": "tools/Invoke-PublicBuildTests.ps1",

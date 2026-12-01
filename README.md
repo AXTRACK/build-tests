@@ -31,3 +31,7 @@ The issue is only a request envelope. Private source is never copied into public
 - Request text cannot select an arbitrary runner.
 
 `.github/workflows/remote-private.yml` remains a low-level manual dispatch surface. ChatGPT automation must use the issue-based request contract above.
+
+## Repository maintenance
+
+Authorized AXTRACK maintainers follow the current [unified repository maintenance contract](https://github.com/AXTRACK/Codex/blob/main/ChatGPT/ProjectReferences/_SYSTEM_GITHUB_WORKFLOW.md#unified-repository-maintenance) (internal access required). Reconcile confirmed request/result contract documentation and relevant issues. Do not broaden actor/repository/profile allowlists, expose private artifacts, change credentials or dispatch arbitrary jobs as routine maintenance. Preserve branch protection and required checks.

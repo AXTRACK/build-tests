@@ -1,0 +1,98 @@
+name: Synthetic NAS executor pilot publication
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/publish-nas-executor-pilot.yml'
+      - 'tests/nas-executor-pilot/**'
+permissions: {}
+jobs:
+  verify:
+    if: github.event_name == 'pull_request' && github.repository == 'AXTRACK/build-tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Prove both disposable images without registry or NAS access
+        working-directory: tests/nas-executor-pilot
+        shell: bash
+        run: |
+          set -euo pipefail
+          for revision in prior candidate; do
+            cc -std=c11 -O2 -Wall -Wextra -Werror -static "-DPROBE_REVISION=\"$revision\"" probe.c -o probe
+            docker build --quiet --tag "nas-executor-pilot:$revision" .
+            id=$(docker run --detach --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges:true "nas-executor-pilot:$revision")
+            trap 'docker rm -f "$id" >/dev/null' EXIT
+            for i in {1..20}; do
+              if docker exec "$id" /probe check; then break; fi
+              sleep 0.3
+            done
+            docker exec "$id" /probe check
+            test "$(docker exec "$id" /probe version)" = "$revision"
+            test "$(docker inspect --format '{{.Config.User}} {{len .Mounts}}' "$id")" = '1033:1033 0'
+            docker stop --time 2 "$id" >/dev/null
+            test "$(docker inspect --format '{{.State.ExitCode}}' "$id")" = 0
+            docker rm "$id" >/dev/null
+            trap - EXIT
+          done
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'AXTRACK/build-tests' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [prior, candidate]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/axtrack/nas-executor-pilot
+      REVISION: ${{ matrix.revision }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Locally build synthetic executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$REVISION" in prior|candidate) ;; *) exit 64 ;; esac
+          ctx="$RUNNER_TEMP/nas-pilot-context"
+          mkdir "$ctx"
+          cp tests/nas-executor-pilot/{Dockerfile,.dockerignore} "$ctx/"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -static "-DPROBE_REVISION=\"$REVISION\"" \
+            tests/nas-executor-pilot/probe.c -o "$ctx/probe"
+          test "$("$ctx/probe" version)" = "$REVISION"
+      - name: Publish only the synthetic amd64 image
+        id: push
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --tag "$IMAGE:$GITHUB_SHA-$REVISION" --push \
+            --metadata-file "$RUNNER_TEMP/pilot-metadata.json" "$RUNNER_TEMP/nas-pilot-context"
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/pilot-metadata.json")
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf '%s %s@%s\n' "$REVISION" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Attest the exact pushed manifest
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Remove registry credential from runner
+        if: always()
+        run: docker logout ghcr.io

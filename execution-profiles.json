@@ -25,7 +25,7 @@
                                                            },
     "AXTRACK/fo-cockpit": {
       "fo-cockpit-unit": {
-        "runner": "candidate.test.mjs",
+        "runner": "tools/Invoke-FoCockpitUnit.ps1",
         "nodeVersion": "24.19.0"
       }
     },

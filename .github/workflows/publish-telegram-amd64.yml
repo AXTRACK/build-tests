@@ -1,0 +1,108 @@
+name: Telegram MCP amd64 publish-only
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/publish-telegram-amd64.yml'
+      - 'releases/telegram/**'
+
+permissions: {}
+env:
+  SOURCE_SHA: a71ed706de6f720f87b89cd9940dab1a787f0aab
+  IMAGE: ghcr.io/axtrack/fast-mcp-telegram
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request' && github.repository == 'AXTRACK/build-tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          path: controls
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: AXTRACK/app-telegram-mcp
+          ref: a71ed706de6f720f87b89cd9940dab1a787f0aab
+          persist-credentials: false
+          path: source
+      - name: Build and verify local health with no session or external network
+        run: bash controls/releases/telegram/build-smoke.sh source controls/releases/telegram telegram-publish-review:$SOURCE_SHA
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'AXTRACK/build-tests' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: telegram-amd64-publication
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+          path: controls
+      - name: Require exact trusted ACL and unit test receipts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for gate in 'telegram-acl:1209' 'telegram-unit:1210'; do
+            profile=${gate%%:*}
+            issue=${gate#*:}
+            endpoint="repos/$GITHUB_REPOSITORY/issues/$issue"
+            expected=$(printf 'source_repository: AXTRACK/app-telegram-mcp\nsource_sha: %s\nprofile: %s' "$SOURCE_SHA" "$profile")
+            gh api "$endpoint" | jq -e --arg body "$expected" '.state == "closed" and ((.body | gsub("\r";"") | sub("\n$";"")) == $body)' >/dev/null
+            receipt_prefix=$(printf 'PASS\n\nsource: AXTRACK/app-telegram-mcp@%s\nprofile: %s\nrun: ' "$SOURCE_SHA" "$profile")
+            url=$(gh api --paginate --slurp "$endpoint/comments" | jq -er --arg prefix "$receipt_prefix" '
+              [ .[][] | select(.user.login == "github-actions[bot]" and .user.type == "Bot")
+                | (.body | gsub("\r";"") | sub("\n$";"")) | select(startswith($prefix)) | ltrimstr($prefix) ]
+              | if length == 1 then .[0] else error("Expected one exact trusted PASS receipt") end')
+            [[ "$url" =~ ^https://github\.com/AXTRACK/build-tests/actions/runs/([0-9]+)$ ]]
+            run_id=${BASH_REMATCH[1]}
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e '.path == ".github/workflows/agent-request.yml" and .event == "issues" and .head_branch == "main" and .status == "completed" and .conclusion == "success"' >/dev/null
+          done
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: AXTRACK/app-telegram-mcp
+          ref: a71ed706de6f720f87b89cd9940dab1a787f0aab
+          persist-credentials: false
+          path: source
+      - name: Build and verify the exact local image to be published
+        run: bash controls/releases/telegram/build-smoke.sh source controls/releases/telegram "$IMAGE:$SOURCE_SHA"
+      - name: Push only a new full source SHA tag to the existing public package
+        id: push
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 controls/releases/telegram/registry-check.py preflight "$SOURCE_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$SOURCE_SHA" | tee "$RUNNER_TEMP/telegram-push-result"
+          digest=$(awk '/^a71ed706de6f720f87b89cd9940dab1a787f0aab: digest: / { print $3 }' "$RUNNER_TEMP/telegram-push-result")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          python3 controls/releases/telegram/registry-check.py verify "$SOURCE_SHA" "$digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest the exact verified container manifest in GitHub
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+      - name: Record release reference
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: printf 'Source %s\n\n`%s@%s`\n' "$SOURCE_SHA" "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove runner registry credential
+        if: always()
+        run: docker logout ghcr.io

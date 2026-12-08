@@ -23,6 +23,12 @@
                                                                             "nodeVersion":  "24.19.0"
                                                                         }
                                                            },
+    "AXTRACK/fo-cockpit": {
+      "fo-cockpit-unit": {
+        "runner": "candidate.test.mjs",
+        "nodeVersion": "24.19.0"
+      }
+    },
                      "AXTRACK/Codex":  {
                                            "chatgpt-harness":  {
                                                                    "runner":  "ChatGPT/Tests/Invoke-ExecutionHarnessTests.ps1",

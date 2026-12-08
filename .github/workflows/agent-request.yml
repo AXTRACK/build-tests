@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-test:
     if: github.actor == 'AXTRACK' && startsWith(github.event.issue.title, '[build-test]')
-    runs-on: "${{ contains(github.event.issue.body, 'profile: ninja-macos') && 'macos-latest' || (contains(github.event.issue.body, 'profile: ninja-linux') || contains(github.event.issue.body, 'profile: chatgpt-harness')) && 'ubuntu-latest' || 'windows-latest' }}"
+    runs-on: "${{ contains(github.event.issue.body, 'profile: fo-cockpit-unit') && 'ubuntu-latest' || contains(github.event.issue.body, 'profile: ninja-macos') && 'macos-latest' || (contains(github.event.issue.body, 'profile: ninja-linux') || contains(github.event.issue.body, 'profile: chatgpt-harness')) && 'ubuntu-latest' || 'windows-latest' }}"
     timeout-minutes: 30
     steps:
       - name: Checkout trusted build-tests control plane
@@ -40,11 +40,35 @@ jobs:
             10.0.x
 
       - name: Set up Node.js
+        if: steps.resolve.outputs.source_repository != 'AXTRACK/fo-cockpit'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ steps.resolve.outputs.node_version }}
 
+      - name: Require dedicated Cockpit source credential
+        if: steps.resolve.outputs.source_repository == 'AXTRACK/fo-cockpit'
+        shell: bash
+        env:
+          COCKPIT_TOKEN: ${{ secrets.FO_COCKPIT_TEST_SOURCE_TOKEN }}
+        run: |
+          if [ -z "$COCKPIT_TOKEN" ]; then
+            echo "FO_COCKPIT_TEST_SOURCE_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Checkout exact private Cockpit commit
+        if: steps.resolve.outputs.source_repository == 'AXTRACK/fo-cockpit'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AXTRACK/fo-cockpit
+          ref: ${{ steps.resolve.outputs.source_sha }}
+          token: ${{ secrets.FO_COCKPIT_TEST_SOURCE_TOKEN }}
+          fetch-depth: 1
+          path: source
+          persist-credentials: false
+
       - name: Checkout exact private source commit
+        if: steps.resolve.outputs.source_repository != 'AXTRACK/fo-cockpit'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ steps.resolve.outputs.source_repository }}
@@ -64,10 +88,41 @@ jobs:
 
       - name: Run authorized deterministic profile
         id: test
+        if: steps.resolve.outputs.source_repository != 'AXTRACK/fo-cockpit'
         continue-on-error: true
         shell: pwsh
         working-directory: source
         run: pwsh -NoProfile -File "${{ steps.resolve.outputs.runner }}"
+
+      - name: Run isolated Cockpit deterministic suites
+        if: steps.resolve.outputs.source_repository == 'AXTRACK/fo-cockpit'
+        id: cockpit-test
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          image='node@sha256:e5a8dee7bc1e6a215d224a7ef8206f7e77271bc3cabd5febf2beafac0674f174'
+          docker pull --platform linux/amd64 "$image" >/dev/null 2>&1 || {
+            echo "Cockpit runner image unavailable."
+            exit 1
+          }
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          chmod 755 "$scratch"
+          if ! (git -C source archive HEAD | tar -xf - -C "$scratch") >/dev/null 2>&1; then
+            echo "Cockpit source staging failed."
+            exit 1
+          fi
+          if ! docker run --rm --pull=never --platform linux/amd64 --network=none --read-only \
+              --user 1000:1000 --cap-drop=ALL --security-opt=no-new-privileges \
+              --log-driver=none --pids-limit=128 --memory=1g --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 \
+              --mount "type=bind,src=$scratch,dst=/source,readonly" --workdir /source \
+              --entrypoint node "$image" --test candidate.test.mjs tests/dom-parity.test.mjs \
+                deploy/publish.test.mjs collector/lib/dashboard.test.ts collector/refresh.test.ts >/dev/null 2>&1; then
+            echo "Cockpit deterministic suites failed. Private stdout/stderr is not published."
+            exit 1
+          fi
+          echo "Cockpit deterministic suites passed."
 
       - name: Report result and close request
         if: always()
@@ -75,12 +130,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TEST_OUTCOME: ${{ steps.test.outcome }}
+          COCKPIT_TEST_OUTCOME: ${{ steps.cockpit-test.outcome }}
           SOURCE_REPOSITORY: ${{ steps.resolve.outputs.source_repository }}
           SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
           PROFILE: ${{ steps.resolve.outputs.profile }}
         run: |
           $runUrl = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          $result = if ($env:TEST_OUTCOME -eq 'success') { 'PASS' } else { 'FAIL' }
+          $result = if ($env:TEST_OUTCOME -eq 'success' -or $env:COCKPIT_TEST_OUTCOME -eq 'success') { 'PASS' } else { 'FAIL' }
           $body = @"
           $result
 
@@ -92,6 +148,6 @@ jobs:
           gh issue close ${{ github.event.issue.number }} --repo "$env:GITHUB_REPOSITORY" --reason completed
 
       - name: Enforce test result
-        if: steps.test.outcome != 'success'
+        if: steps.test.outcome != 'success' && steps.cockpit-test.outcome != 'success'
         shell: pwsh
         run: throw 'PUBLIC_BUILD_TEST_FAILED'

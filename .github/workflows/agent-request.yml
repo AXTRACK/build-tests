@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-test:
     if: github.actor == 'AXTRACK' && startsWith(github.event.issue.title, '[build-test]')
-    runs-on: "${{ contains(github.event.issue.body, 'profile: fo-cockpit-unit') && 'ubuntu-latest' || contains(github.event.issue.body, 'profile: ninja-macos') && 'macos-latest' || (contains(github.event.issue.body, 'profile: ninja-linux') || contains(github.event.issue.body, 'profile: chatgpt-harness')) && 'ubuntu-latest' || 'windows-latest' }}"
+    runs-on: "${{ (contains(github.event.issue.body, 'profile: fo-cockpit-unit') || contains(github.event.issue.body, 'profile: agent-runtime-oci')) && 'ubuntu-latest' || contains(github.event.issue.body, 'profile: ninja-macos') && 'macos-latest' || (contains(github.event.issue.body, 'profile: ninja-linux') || contains(github.event.issue.body, 'profile: chatgpt-harness')) && 'ubuntu-latest' || 'windows-latest' }}"
     timeout-minutes: 30
     steps:
       - name: Checkout trusted build-tests control plane

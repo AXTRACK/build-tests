@@ -122,6 +122,10 @@
                                                                       }
                                                   },
                      "AXTRACK/ai-ops":  {
+                                            "agent-runtime-oci":  {
+                                                "runner":  "tools/Invoke-PublicAgentRuntimeImageSmoke.ps1",
+                                                "nodeVersion":  "24.19.0"
+                                            },
                                             "automation-validator":  {
                                                                          "runner":  "tools/Invoke-PublicBuildTests.ps1",
                                                                          "nodeVersion":  "24.19.0"

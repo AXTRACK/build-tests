@@ -80,6 +80,7 @@ jobs:
           name: opencode-reviewed-build
           path: incoming
       - name: Prepare fixed release predicate
+        id: metadata
         shell: bash
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
@@ -93,6 +94,9 @@ jobs:
           archive=incoming/opencode-linux-amd64.docker.tar
           [[ -s "$archive" && "$(stat -c '%s' "$archive")" -le 350000000 ]]
           [[ "$(stat -c '%s' incoming/image-config-id.txt)" -eq 72 ]]
+          archive_digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          [[ "$archive_digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'archive_digest=sha256:%s\n' "$archive_digest" >> "$GITHUB_OUTPUT"
           config="$(cat incoming/image-config-id.txt)"
           [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ -s incoming/apk-inventory.txt && "$(stat -c '%s' incoming/apk-inventory.txt)" -le 4096 ]]
@@ -103,7 +107,8 @@ jobs:
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-path: incoming/opencode-linux-amd64.docker.tar
+          subject-name: opencode-linux-amd64.docker.tar
+          subject-digest: ${{ steps.metadata.outputs.archive_digest }}
           predicate-type: https://github.com/AXTRACK/build-tests/predicates/opencode-bootstrap/v1
           predicate-path: release-predicate.json
           push-to-registry: false

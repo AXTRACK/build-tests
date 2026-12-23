@@ -112,6 +112,7 @@ jobs:
           predicate-type: https://github.com/AXTRACK/build-tests/predicates/opencode-bootstrap/v1
           predicate-path: release-predicate.json
           push-to-registry: false
+          create-storage-record: false
       - name: Retain the signed package for owner-controlled DSM import
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -1,0 +1,128 @@
+name: OpenCode signed bootstrap archive
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Reviewed ai-ops main commit (exactly 40 lower-case hex characters)
+        required: true
+        type: string
+      public_archive:
+        description: Confirm publication of the reviewed public-input-only archive
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+concurrency:
+  group: opencode-signed-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'AXTRACK/build-tests' && github.actor == 'AXTRACK' && github.ref == 'refs/heads/main' && inputs.public_archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - name: Require exact immutable source request
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - name: Fetch canonical source with existing read-only checkout identity
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: AXTRACK/ai-ops
+          ref: main
+          path: source
+          fetch-depth: 1
+          token: ${{ secrets.AXTRACK_TEST_SOURCE_TOKEN || secrets.CODEX_TEST_SOURCE_TOKEN }}
+          persist-credentials: false
+      - name: Package exact reviewed source without signing authority
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          AXTRACK_RELEASE_STAGE: '1'
+        run: |
+          set -euo pipefail
+          [[ "$(git -C source rev-parse HEAD)" == "$REQUESTED_SHA" ]]
+          bash -n source/tools/Invoke-PublicAgentRuntimeImageSmoke.sh
+          bash source/tools/Invoke-PublicAgentRuntimeImageSmoke.sh
+          test -f "$RUNNER_TEMP/axtrack-opencode-release/opencode-linux-amd64.docker.tar"
+      - name: Transfer the three fixed public-input files to the signer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-reviewed-build
+          path: |
+            ${{ runner.temp }}/axtrack-opencode-release/opencode-linux-amd64.docker.tar
+            ${{ runner.temp }}/axtrack-opencode-release/apk-inventory.txt
+            ${{ runner.temp }}/axtrack-opencode-release/image-config-id.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  sign:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fetch current-run build bytes without executing them
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: opencode-reviewed-build
+          path: incoming
+      - name: Prepare fixed release predicate
+        id: metadata
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          actual="$(find incoming -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' apk-inventory.txt image-config-id.txt opencode-linux-amd64.docker.tar)"
+          [[ "$actual" == "$expected" ]]
+          [[ "$(find incoming -mindepth 1 -maxdepth 1 | wc -l)" -eq 3 ]]
+          archive=incoming/opencode-linux-amd64.docker.tar
+          [[ -s "$archive" && "$(stat -c '%s' "$archive")" -le 350000000 ]]
+          [[ "$(stat -c '%s' incoming/image-config-id.txt)" -eq 72 ]]
+          archive_digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          [[ "$archive_digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'archive_digest=sha256:%s\n' "$archive_digest" >> "$GITHUB_OUTPUT"
+          config="$(cat incoming/image-config-id.txt)"
+          [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ -s incoming/apk-inventory.txt && "$(stat -c '%s' incoming/apk-inventory.txt)" -le 4096 ]]
+          inventory="$(sha256sum incoming/apk-inventory.txt | cut -d' ' -f1)"
+          export config inventory
+          python3 -c 'import json, os; print(json.dumps({"schemaVersion":1,"repository":"AXTRACK/ai-ops","sourceCommit":os.environ["SOURCE_SHA"],"imageConfig":os.environ["config"],"apkInventorySha256":os.environ["inventory"],"platform":"linux/amd64","artifactFormat":"docker-archive"}, sort_keys=True))' > release-predicate.json
+      - name: Attest the exact archive SHA-256 with GitHub keyless identity
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: opencode-linux-amd64.docker.tar
+          subject-digest: ${{ steps.metadata.outputs.archive_digest }}
+          predicate-type: https://github.com/AXTRACK/build-tests/predicates/opencode-bootstrap/v1
+          predicate-path: release-predicate.json
+          push-to-registry: false
+          create-storage-record: false
+      - name: Retain the signed package for owner-controlled DSM import
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-signed-bootstrap
+          path: |
+            incoming/opencode-linux-amd64.docker.tar
+            incoming/apk-inventory.txt
+            incoming/image-config-id.txt
+            release-predicate.json
+            ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
